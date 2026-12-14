@@ -4,7 +4,7 @@
 
 Upload up to five policy documents (Word, PDF or plain text) and ask questions in a chat. PolicyScout finds the relevant sections with semantic search and has a language model answer from those sections only, tagging every fact with the source it came from. Questions the documents do not cover are refused before any model call.
 
-**Live demo:** _link coming soon_
+**Live demo:** https://policyscout.streamlit.app/
 
 ## Features
 

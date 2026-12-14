@@ -82,3 +82,19 @@ def test_retrieve_off_topic_returns_nothing(kb, model):
 @pytest.mark.slow
 def test_retrieve_blank_question_returns_nothing(kb, model):
     assert retrieve("   ", None, kb, model) == []
+
+
+def test_short_unrelated_question_is_not_a_follow_up():
+    question = "What is the capital of France?"
+    assert build_retrieval_query(question, "What about sick leave?") == question
+
+
+def test_leading_and_marks_a_follow_up():
+    assert build_retrieval_query("And on weekends?", "What are the core hours?") == \
+        "What are the core hours? And on weekends?"
+
+
+@pytest.mark.slow
+def test_short_off_topic_question_after_real_one_returns_nothing(kb, model):
+    previous = "How many days of annual leave do employees get?"
+    assert retrieve("What is the capital of France?", previous, kb, model) == []

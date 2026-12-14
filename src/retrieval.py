@@ -8,9 +8,11 @@ from src.embedding_generator import embed_query
 from src.ingest import KnowledgeBase
 from src.vector_store import search
 
-MAX_FOLLOW_UP_WORDS = 6
+# Shortness is not a marker: a short unrelated question combined with the previous one
+# would borrow its score and slip past MIN_SCORE.
 FOLLOW_UP_MARKERS = re.compile(
-    r"\b(it|its|that|this|those|they|them|what about|how about|and for)\b", re.IGNORECASE
+    r"^\s*(and|also)\b|\b(it|its|that|this|those|they|them|what about|how about|and for)\b",
+    re.IGNORECASE,
 )
 
 
@@ -45,7 +47,7 @@ def retrieve(
 ) -> list[Chunk]:
     if not question.strip():
         return []
-    # The bare question is always searched too, so a short new question that merely
+    # The bare question is always searched too, so a new question that merely
     # looks like a follow-up is not dragged toward the previous topic.
     queries = {question, build_retrieval_query(question, previous_question)}
     hit_lists = [search(knowledge_base.index, embed_query(model, query), TOP_K) for query in queries]
@@ -57,4 +59,4 @@ def retrieve(
 
 
 def _is_follow_up(question: str) -> bool:
-    return len(question.split()) <= MAX_FOLLOW_UP_WORDS or bool(FOLLOW_UP_MARKERS.search(question))
+    return bool(FOLLOW_UP_MARKERS.search(question))
