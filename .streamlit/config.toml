@@ -1,0 +1,7 @@
+[server]
+# Matches MAX_FILE_MB in src/config.py so the uploader enforces and shows the same limit.
+maxUploadSize = 2
+
+[client]
+# Visitors see a generic message; tracebacks with server paths only go to the console.
+showErrorDetails = "none"

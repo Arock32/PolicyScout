@@ -1,117 +1,52 @@
-import json
 import numpy as np
-
-from pathlib import Path
 from sentence_transformers import SentenceTransformer
 
+from src.chunking import Chunk, make_chunk, recursive_split
+from src.config import EMBEDDING_MODEL, MAX_CHUNK_TOKENS, QUERY_PREFIX
 
-MODEL_NAME = "BAAI/bge-small-en-v1.5"
-MAX_TOKEN_LIMIT = 512
+BATCH_SIZE = 16
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-CHUNKS_FILE = PROJECT_ROOT / "output" / "chunks.json"
-EMBEDDINGS_FILE = PROJECT_ROOT / "output" / "embeddings.npz"
+def load_model() -> SentenceTransformer:
+    return SentenceTransformer(EMBEDDING_MODEL)
 
-def load_embedding_model():
 
-    print("Loading embedding model...")
+def embed_chunks(model: SentenceTransformer, chunks: list[Chunk]) -> np.ndarray:
+    return _encode(model, [chunk["embed_text"] for chunk in chunks])
 
-    model = SentenceTransformer(MODEL_NAME)
 
-    print("Model loaded successfully!")
-    print(f"Embedding dimensions: {model.get_embedding_dimension()}")
-    print(f"Maximum sequence length: {model.max_seq_length}")
+def embed_query(model: SentenceTransformer, question: str) -> np.ndarray:
+    # BGE expects this instruction on queries only; passages are embedded as-is.
+    return _encode(model, [QUERY_PREFIX + question])
 
-    return model
 
-def load_chunks():
-
-    print("\nLoading chunks...")
-
-    with open(CHUNKS_FILE, "r", encoding="utf-8") as file:
-        chunks = json.load(file)
-
-    print(f"Total chunks loaded: {len(chunks)}")
-
-    return chunks
-
-def validate_token_counts(model, chunks):
-
-    print("\nValidating token counts...")
-
-    tokenizer = model.tokenizer
-
+def enforce_token_limit(model: SentenceTransformer, chunks: list[Chunk]) -> list[Chunk]:
+    fitted = []
     for chunk in chunks:
+        fitted.extend(_fit_chunk(model, chunk))
+    return fitted
 
-        tokens = tokenizer.encode(
-            chunk["text"],
-            add_special_tokens=True
-        )
 
-        if len(tokens) > MAX_TOKEN_LIMIT:
+def _fit_chunk(model: SentenceTransformer, chunk: Chunk) -> list[Chunk]:
+    if _token_count(model, chunk["embed_text"]) <= MAX_CHUNK_TOKENS:
+        return [chunk]
+    halves = recursive_split(chunk["text"], max(len(chunk["text"]) // 2, 1))
+    if len(halves) < 2:
+        return [chunk]
+    pieces = [make_chunk(chunk["document_name"], chunk["section"], half) for half in halves]
+    return [fitted for piece in pieces for fitted in _fit_chunk(model, piece)]
 
-            raise ValueError(
-                f"Chunk {chunk['chunk_id']} exceeds "
-                f"the {MAX_TOKEN_LIMIT}-token limit."
-            )
 
-    print("All chunks passed token validation.")
+def _token_count(model: SentenceTransformer, text: str) -> int:
+    return len(model.tokenizer.encode(text, add_special_tokens=True))
 
-def generate_embeddings(model, chunks):
 
-    print("\nGenerating embeddings...")
-
-    texts = [chunk["text"] for chunk in chunks]
-
-    embeddings = model.encode(
+def _encode(model: SentenceTransformer, texts: list[str]) -> np.ndarray:
+    vectors = model.encode(
         texts,
-        batch_size=16,
+        batch_size=BATCH_SIZE,
         convert_to_numpy=True,
         normalize_embeddings=True,
-        show_progress_bar=True
+        show_progress_bar=False,
     )
-
-    embeddings = embeddings.astype(np.float32)
-
-    print("\nEmbedding generation completed!")
-
-    print(f"Embedding shape: {embeddings.shape}")
-    print(f"Data type: {embeddings.dtype}")
-
-    return embeddings
-
-def save_embeddings(chunks, embeddings):
-
-    print("\nSaving embeddings...")
-
-    chunk_ids = np.array(
-        [chunk["chunk_id"] for chunk in chunks]
-    )
-
-    np.savez_compressed(
-        EMBEDDINGS_FILE,
-        embeddings=embeddings,
-        chunk_ids=chunk_ids
-    )
-
-    print(f"Embeddings saved to: {EMBEDDINGS_FILE}")
-
-def main():
-
-    model = load_embedding_model()
-
-    chunks = load_chunks()
-
-    validate_token_counts(model, chunks)
-
-    embeddings = generate_embeddings(model, chunks)
-
-    save_embeddings(chunks, embeddings)
-
-    print("\nPipeline completed successfully!")
-
-
-if __name__ == "__main__":
-
-    main()
+    return vectors.astype(np.float32)

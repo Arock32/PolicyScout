@@ -1,270 +1,167 @@
 # PolicyScout
 
-**An AI-powered Company Policy Assistant using Retrieval-Augmented Generation (RAG).**
+**Ask questions about your own policy documents and get answers that cite their sources.**
 
-PolicyScout allows users to ask questions about company policies and procedures through a conversational interface. It retrieves relevant information from policy documents and uses a cloud-based language model to generate context-grounded answers.
+Upload up to five policy documents (Word, PDF or plain text) and ask questions in a chat. PolicyScout finds the relevant sections with semantic search and has a language model answer from those sections only, tagging every fact with the source it came from. Questions the documents do not cover are refused before any model call.
+
+**Live demo:** _link coming soon_
 
 ## Features
 
-- **Document Processing:** Extracts text from DOCX and TXT documents.
-- **Text Preprocessing:** Normalises extracted content and removes unnecessary artifacts.
-- **Intelligent Chunking:** Splits documents into smaller, meaningful sections while preserving context.
-- **Semantic Search:** Uses BGE embeddings and FAISS for similarity-based retrieval.
-- **Context-Aware Answers:** Uses an LLM to generate answers based on retrieved policy information.
-- **Source References:** Displays the document, section, and chunk used to generate an answer.
-- **Conversation Interface:** Provides an interactive Streamlit chat interface.
-- **Query Logging:** Records questions, retrieved content, and generated answers locally.
+- **Upload your own documents:** `.docx`, `.pdf` and `.txt`, up to 5 files of 2 MB each. Files are processed in memory and never stored.
+- **Structure-aware chunking:** headings are detected from Word styles, PDF font sizes and weights, or text patterns (`A.`, `2.`, `1.0`, trailing colons), so each chunk knows where it sits, for example `B. Eligibility > Annual Leave`.
+- **Grounded answers with citations:** every fact is tagged `[S1]`, `[S2]` and only the cited sources are shown.
+- **Off-topic filter:** a calibrated similarity threshold answers "the uploaded documents don't cover this" without calling the model.
+- **Follow-up questions:** short follow-ups like "what about part-time staff?" are searched together with the previous question.
+- **Streaming answers, friendly errors and usage limits** suitable for a free public demo.
 
-## Technology Stack
-
-| Component            | Technology             |
-| -------------------- | ---------------------- |
-| Programming Language | Python                 |
-| Frontend             | Streamlit              |
-| Embedding Model      | BAAI/bge-small-en-v1.5 |
-| Vector Search        | FAISS                  |
-| LLM Provider         | OpenRouter             |
-| LLM Model Route      | openrouter/free        |
-| Document Processing  | python-docx            |
-| Numerical Processing | NumPy                  |
-
-## Architecture
+## How it works
 
 ```text
-             Policy Documents
-                    |
-                    v
-             Document Loader
-                    |
-                    v
-              Preprocessing
-                    |
-                    v
-                Chunking
-                    |
-                    v
-             Embedding Model
-                    |
-                    v
-              FAISS Index
-                    |
-                    |
-User Question       |
-      |             |
-      v             |
-Query Embedding    |
-      |             |
-      v             |
- FAISS Retrieval <--
-      |
-      v
- Retrieved Context
-      |
-      v
-   OpenRouter
-      |
-      v
- Generated Answer
-      |
-      v
- Streamlit Interface
+ Upload (.docx / .pdf / .txt)
+          |
+          v
+ Extract blocks in reading order      headings, paragraphs and tables
+          |
+          v
+ Clean                                drop contents pages, image captions,
+          |                           document-control tables
+          v
+ Detect headings                      Word styles, PDF font size/weight, text patterns
+          |
+          v
+ Hierarchical chunking                section paths, merge small sections,
+          |                           split large ones with line overlap
+          v
+ Embed "document > section + text"   BAAI/bge-small-en-v1.5
+          |
+          v
+ FAISS index (in memory, per session)
+
+ Question --> embed with BGE query prefix --> top 5 --> score threshold
+          --> no match: "not covered" (no model call)
+          --> match: prompt with [S#]-tagged sources --> streamed answer --> cited sources
 ```
 
-## Project Structure
+### Chunking
+
+Most RAG demos cut text every N characters. Policy documents have clear headings, so PolicyScout builds a section tree instead:
+
+1. **Sections with paths.** Each heading's ancestors form a path such as `C. How to Claim > Online Requests > 2. Travel`.
+2. **Merge small sections.** Sibling or child sections under 300 characters are grouped up to about 900 characters, keeping their own sub-headings in the text, so short definitions do not become useless fragments.
+3. **Split large sections** by paragraph, then line, then sentence, up to 1,400 characters, repeating the last lines of one piece at the start of the next.
+4. **Context headers.** Each chunk is embedded as `document > section path` followed by its text, so even a short chunk carries its topic.
+
+### Vector store
+
+PolicyScout uses FAISS in-memory indexes per session since uploads are never stored. For a persistent multi-tenant deployment, the vector store layer (`src/vector_store.py`) can be swapped for ChromaDB, Qdrant or pgvector.
+
+## Evaluation
+
+Measured on a private set of four internal policy documents (not included in this repository) with 10 questions that have expected answers and key facts, plus 10 off-topic questions:
+
+| Metric | Previous version | Current |
+| --- | --- | --- |
+| Chunks | 35 (many under 150 characters) | 17 (smallest 210 characters) |
+| Answers citing their sources | 0/10 | 10/10 |
+| Expected document cited | not measured | 10/10 |
+| Off-topic questions refused | not measured | 10/10, with no model call |
+| Key facts present (approximate word match) | 42/55 | 39 to 40/55 |
+
+The similarity threshold (`MIN_SCORE = 0.58`) sits in the gap between the lowest relevant question (0.648) and the highest off-topic question (0.502).
+
+## Technology
+
+| Component | Technology |
+| --- | --- |
+| Language | Python 3.12+ |
+| Interface | Streamlit |
+| Document parsing | python-docx, pdfplumber |
+| Embeddings | BAAI/bge-small-en-v1.5 (sentence-transformers) |
+| Vector search | FAISS (`IndexFlatIP` on normalized vectors) |
+| Language model | OpenRouter: `nvidia/nemotron-3-ultra-550b-a55b:free`, falling back to `google/gemma-4-31b-it:free` |
+| Tests | pytest |
+
+## Project structure
 
 ```text
-PolicyScout/
-│
-├── app.py
-├── requirements.txt
-├── README.md
-├── .gitignore
-├── .env.example
-│
-├── src/
-│   ├── __init__.py
-│   ├── document_loader.py
-│   ├── preprocessing.py
-│   ├── chunking.py
-│   ├── embedding_generator.py
-│   ├── vector_store.py
-│   └── llm.py
-│
-├── evaluation/
-│   └── evaluate.py
-│
-├── data/                 # Original policy documents
-├── extracted_text/       # Extracted document text
-├── preprocessed_text/    # Cleaned text
-├── output/               # Chunks, embeddings and FAISS index
-└── logs/                 # Application query logs
+app.py                    Streamlit app
+src/
+  config.py               all tunable settings
+  document_loader.py      .docx / .txt to blocks
+  pdf_loader.py           .pdf to blocks
+  preprocessing.py        cleaning and noise removal
+  headings.py             heading detection and levels
+  chunking.py             hierarchical chunking
+  embedding_generator.py  embeddings and token limit
+  vector_store.py         FAISS build and search
+  ingest.py               uploads to an in-memory knowledge base
+  retrieval.py            threshold and follow-up search
+  llm.py                  prompt, streaming, citations, errors
+  session.py              usage limits and optional query log
+  rag_pipeline.py         terminal chat over a local folder
+evaluation/               evaluation and threshold calibration
+tests/                    unit tests
 ```
 
-The `data`, `extracted_text`, `preprocessed_text`, `output`, and `logs` directories are generated or populated locally. Their contents are excluded from this repository.
-
-## Installation and Setup
-
-### 1. Clone the repository
+## Run locally
 
 ```bash
 git clone https://github.com/Arock32/PolicyScout.git
 cd PolicyScout
-```
-
-### 2. Create a virtual environment
-
-```bash
 python -m venv venv
-```
-
-Activate it on Windows:
-
-```bash
-venv\Scripts\activate
-```
-
-### 3. Install dependencies
-
-```bash
+venv\Scripts\activate          # Windows; use source venv/bin/activate on macOS/Linux
 pip install -r requirements.txt
 ```
 
-## Environment Configuration
+On Linux, `requirements.txt` installs the CPU-only PyTorch wheel for Python 3.12 (the deployment target) to avoid several GB of CUDA libraries. On Linux with another Python version, install `torch` yourself first.
 
-PolicyScout uses OpenRouter to access a cloud-based language model.
-
-1. Create an API key through OpenRouter.
-2. Copy `.env.example` and rename the copy to `.env`.
-3. Add your API key.
-
-Example:
+Create a `.env` file from `.env.example` with your [OpenRouter](https://openrouter.ai) API key:
 
 ```env
 OPENROUTER_API_KEY=your_openrouter_api_key
 ```
 
-Never commit your actual `.env` file or API key to GitHub.
-
-## Document Preparation
-
-Create the following directories in the project root:
-
-```text
-data/
-extracted_text/
-preprocessed_text/
-output/
-logs/
-```
-
-Place your policy documents inside `data/`.
-
-The current document loader expects these filenames:
-
-- `Claims User Manual.docx`
-- `Regularisiation User Manual.docx`
-- `Timecard User Manual.docx`
-- `Work_Week_Email.txt`
-
-If you use different filenames, update the document list in `src/document_loader.py` accordingly.
-
-## Document Processing Pipeline
-
-Run the following commands from the project root.
-
-### Step 1: Extract document content
-
-```bash
-python -m src.document_loader
-```
-
-Extracted content is saved in `extracted_text/`.
-
-### Step 2: Preprocess extracted text
-
-```bash
-python -m src.preprocessing
-```
-
-Cleaned documents are saved in `preprocessed_text/`.
-
-### Step 3: Generate document chunks
-
-```bash
-python -m src.chunking
-```
-
-The generated chunks are saved in:
-
-```text
-output/chunks.json
-```
-
-### Step 4: Generate embeddings
-
-```bash
-python -m src.embedding_generator
-```
-
-The embedding model generates normalised document embeddings.
-
-The output is saved as:
-
-```text
-output/embeddings.npz
-```
-
-### Step 5: Build the FAISS index
-
-After generating the embeddings, the FAISS index must be created and saved as:
-
-```text
-output/policy_index.faiss
-```
-
-The index creation functions are available as commented-out code in `src/vector_store.py`.
-
-To build the index:
-
-1. Uncomment the FAISS index creation functions.
-2. Execute the index creation workflow using the generated `embeddings.npz` and corresponding `chunks.json`.
-3. Verify that the number of indexed vectors matches the number of document chunks.
-4. Once the index is successfully created and saved, comment out the index creation code again.
-
-**Note:** FAISS index creation is a one-time operation. During normal application execution, the existing saved index is loaded using `faiss.read_index()` rather than being recreated every time.
-
-Ensure that the embeddings and document chunks maintain the same ordering so that retrieved vectors map to their correct document chunks.
-
-## Running the Application
-
-Once the required chunk, embedding, and FAISS index files are available, launch the application:
+Start the app and upload your documents in the sidebar:
 
 ```bash
 streamlit run app.py
 ```
 
-Streamlit will provide a local URL where you can interact with PolicyScout.
-
-## Evaluation
-
-The repository includes an evaluation script at:
-
-```text
-evaluation/evaluate.py
-```
-
-To execute it, provide your own `evaluation/evaluation_questions.json` containing a `questions` array with question IDs, questions, and expected answers.
-
-Run:
+Or chat in the terminal with every document in a folder:
 
 ```bash
-python evaluation/evaluate.py
+python -m src.rag_pipeline path/to/folder
 ```
 
-The evaluation script generates JSON results and a CSV report locally.
+## Tests
 
-The original evaluation dataset is intentionally not included in this repository.
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+Tests use invented documents only. Tests marked `slow` load the embedding model; skip them with `pytest -m "not slow"`.
+
+## Evaluation scripts
+
+Put your documents in `data/` and your questions in `evaluation/evaluation_questions.json` (a `questions` array with `id`, `question`, `expected_answer`, `expected_sources` and `key_facts`). Neither is included in the repository.
+
+```bash
+python evaluation/calibrate_threshold.py                 # find MIN_SCORE for your documents
+python evaluation/evaluate.py --model <openrouter-model> --out evaluation/results_x.json
+python evaluation/evaluate.py --rescore evaluation/results_x.json   # recompute metrics, no API calls
+```
+
+Free OpenRouter models have a daily request limit, so a full run of 10 questions per model adds up quickly.
+
+## Privacy and limits
+
+- Uploaded files stay in memory for the session and are never written to disk.
+- Questions are not logged unless `POLICYSCOUT_LOG_QUERIES=1` is set.
+- Each session can ask 15 questions, and the app caps model calls per day across all visitors.
+- Uploads are capped to protect a small shared server: PDFs up to 150 pages, Word files up to 20 MB once unpacked, and 500 sections in total. Larger sets are rejected with a clear message before any embedding.
 
 ## License
 
-No license has currently been specified.
+No license has been specified yet.

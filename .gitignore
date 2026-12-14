@@ -15,3 +15,11 @@ evaluation/evaluation_questions.json
 test_gemini.py
 test_openrouter.py
 validate_chunks.py
+docs/superpowers/
+.superpowers/
+.pytest_cache/
+evaluation/*_baseline.json
+evaluation/results_*.json
+evaluation/results_*.csv
+.playwright-mcp/
+.streamlit/secrets.toml

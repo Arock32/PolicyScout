@@ -1,102 +1,51 @@
 import re
 import unicodedata
+from dataclasses import replace
 
-from pathlib import Path
+from src.blocks import Block
+
+TABLE_OF_CONTENTS_LABELS = {"contents", "table of contents"}
+CAPTION = re.compile(r"^(pic|picture|fig|figure|image)\s*\d+\s*[:.\-]", re.IGNORECASE)
+POINTS_TO_IMAGE = re.compile(r"\b(as above|shown above|displayed as above)\b", re.IGNORECASE)
+MAX_POINTER_WORDS = 15
+DOCUMENT_CONTROL_KEYS = {
+    "document name", "version", "version number", "release date",
+    "author", "reviewed by", "approved by",
+}
+MIN_DOCUMENT_CONTROL_ROWS = 2
 
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-INPUT_DIR = BASE_DIR / "extracted_text"
-OUTPUT_DIR = BASE_DIR / "preprocessed_text"
-OUTPUT_DIR.mkdir(exist_ok=True)
+def clean_blocks(blocks: list[Block]) -> list[Block]:
+    cleaned = []
+    for block in blocks:
+        text = normalize_text(block.text)
+        if text and not _is_noise(block.kind, text):
+            cleaned.append(replace(block, text=text))
+    return cleaned
 
-def normalize_unicode(text):
-    return unicodedata.normalize("NFC", text)
 
-def normalize_headings(text):
+def normalize_text(text: str) -> str:
+    text = unicodedata.normalize("NFC", text)
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
+    text = "\n".join(line for line in lines if line != ".")
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
-    # Convert separator-based headings into normal headings
-    text = re.sub(
-        r"={3,}\s*(.*?)\s*={3,}",
-        r"\1",
-        text
+
+def _is_noise(kind: str, text: str) -> bool:
+    if kind == "table":
+        return _is_document_control_table(text)
+    return (
+        text.lower() in TABLE_OF_CONTENTS_LABELS
+        or bool(CAPTION.match(text))
+        or _points_to_image(text)
     )
 
-    return text
+
+def _points_to_image(text: str) -> bool:
+    # Screenshots are not extracted, so a short line that only refers to one carries no information.
+    return bool(POINTS_TO_IMAGE.search(text)) and len(text.split()) <= MAX_POINTER_WORDS
 
 
-def remove_artifacts(text):
-
-    cleaned_lines = []
-
-    for line in text.splitlines():
-
-        line = line.strip()
-
-        # Remove standalone dots
-        if line == ".":
-            continue
-
-        cleaned_lines.append(line)
-
-    return "\n".join(cleaned_lines)
-
-
-def normalize_whitespace(text):
-    text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
-
-
-def preprocess_text(text):
-    text = normalize_unicode(text)
-    text = normalize_headings(text)
-    text = remove_artifacts(text)
-    text = normalize_whitespace(text)
-    return text
-
-
-def process_documents():
-
-    files = list(INPUT_DIR.glob("*.txt"))
-
-    if not files:
-
-        print("No extracted text files found.")
-
-        return
-
-    for file_path in files:
-
-        print(f"\nProcessing: {file_path.name}")
-
-        original_text = file_path.read_text(
-            encoding="utf-8"
-        )
-
-        cleaned_text = preprocess_text(
-            original_text
-        )
-
-        output_file = OUTPUT_DIR / file_path.name
-
-        output_file.write_text(
-            cleaned_text,
-            encoding="utf-8"
-        )
-
-        print(
-            f"Original characters: {len(original_text)}"
-        )
-
-        print(
-            f"Cleaned characters: {len(cleaned_text)}"
-        )
-
-        print(
-            f"Saved: {output_file}"
-        )
-
-
-if __name__ == "__main__":
-
-    process_documents()
+def _is_document_control_table(text: str) -> bool:
+    first_cells = [row.split("|")[0].strip().lower() for row in text.splitlines()]
+    return sum(cell in DOCUMENT_CONTROL_KEYS for cell in first_cells) >= MIN_DOCUMENT_CONTROL_ROWS
